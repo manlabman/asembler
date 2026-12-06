@@ -1,45 +1,317 @@
-section .data
-    count db 0, 0, 0, 0, 0, 0, 0, 0  ; Counts for 8 cell types
-    reset db 0                    ; Reset flag
-    display db 0                  ; Display flag
-    sound db 0                    ; Sound flag
+; Firmware de referencia: PIC16F877A
+; NOTA: punto de partida educativo. Requiere validación en prototipo y revisión IEC 62304.
 
-section .bss
-    ; Reserve space for LCD display variables
-    lcd1 resb 1
-    lcd2 resb 1
-    lcd3 resb 1
+    LIST P=16F877A
+    #INCLUDE <P16F877A.INC>
 
-section .text
-    global _start
+    __CONFIG _FOSC_HS & _WDT_ON & _PWRTE_ON & _BOREN_ON & _LVP_OFF & _CPD_OFF & _WRT_OFF & _DEBUG_OFF
 
-_start:
-    ; Main program loop
-    mov cx, 0                     ; Initialize counter
-.loop:
-    call check_buttons             ; Check button states
-    call update_lcd               ; Update displays
-    call sound_alarm               ; Check for sound alarm
-    jmp .loop                     ; Repeat loop
+; RAM en banco 0
+    CBLOCK 0x20
+        COUNTER0: 2
+        COUNTER1: 2
+        COUNTER2: 2
+        COUNTER3: 2
+        COUNTER4: 2
+        COUNTER5: 2
+        COUNTER6: 2
+        COUNTER7: 2
+        TOTAL_LO
+        TOTAL_HI
+        CHANNEL
+        DISPLAY_MODE
+        DIGIT_0
+        DIGIT_1
+        DIGIT_2
+        DIGIT_3
+        KEY_STATE
+        KEY_STABLE
+        KEY_ACTIVE
+        DEBOUNCE
+        TEMP_LO
+        TEMP_HI
+        MULTIPLEX
+        MATH_A_LO
+        MATH_A_HI
+        MATH_B_LO
+        MATH_B_HI
+        RESULT_LO
+        RESULT_HI
+    ENDC
 
-check_buttons:
-    ; Check button states - stub for button checking logic
-    ; This example assumes buttons are mapped to certain values
-    ; Increment counts based on button presses
-    ; Example:
-    ; if btn_cell1 is pressed then increment count for cell type 1
-    ; if reset button is pressed then reset counts
-    ; if display button is pressed then update display flag
-    ret
+#define MODE_COUNT   0
+#define MODE_PERCENT 1
+#define MAX_COUNT_LO 0x0F
+#define MAX_COUNT_HI 0x27       ; 9999 decimal
 
-update_lcd:
-    ; Convert count to 7-segment display format
-    ; Outputs to lcd1, lcd2, lcd3
-    ret
+    ORG 0x0000
+    GOTO START
 
-sound_alarm:
-    ; Generate sound if count reaches 100 for any type
-    ; Fake sound generation by setting sound flag
-    ret
+    ORG 0x0004
+    RETFIE
 
-; Reset logic as a separate function can be added here
+START:
+    BANKSEL TRISA
+    MOVLW 0xFF
+    MOVWF TRISA
+    MOVWF TRISB
+    CLRF TRISC
+    CLRF TRISD
+
+    BANKSEL ADCON1
+    MOVLW 0x06
+    MOVWF ADCON1
+
+    BANKSEL PORTA
+    CLRF PORTA
+    CLRF PORTB
+    CLRF PORTC
+    CLRF PORTD
+
+    CLRF DISPLAY_MODE
+    CLRF CHANNEL
+    CLRF KEY_STATE
+    CLRF KEY_STABLE
+    CLRF KEY_ACTIVE
+    MOVLW D'20'
+    MOVWF DEBOUNCE
+    CLRF MULTIPLEX
+
+    CALL CLEAR_COUNTERS
+
+MAIN_LOOP:
+    CALL REFRESH_DISPLAY
+    CALL READ_KEYS
+    GOTO MAIN_LOOP
+
+CLEAR_COUNTERS:
+    BANKSEL COUNTER0
+    CLRF COUNTER0
+    CLRF COUNTER0 + 1
+    CLRF COUNTER1
+    CLRF COUNTER1 + 1
+    CLRF COUNTER2
+    CLRF COUNTER2 + 1
+    CLRF COUNTER3
+    CLRF COUNTER3 + 1
+    CLRF COUNTER4
+    CLRF COUNTER4 + 1
+    CLRF COUNTER5
+    CLRF COUNTER5 + 1
+    CLRF COUNTER6
+    CLRF COUNTER6 + 1
+    CLRF COUNTER7
+    CLRF COUNTER7 + 1
+    CLRF CHANNEL
+    CLRF DISPLAY_MODE
+    RETURN
+
+READ_KEYS:
+    MOVF PORTB, W
+    MOVWF KEY_STATE
+
+    MOVF KEY_STATE, W
+    XORWF KEY_STABLE, W
+    BTFSC STATUS, Z
+    GOTO READ_KEYS_STABLE
+
+    MOVLW D'20'
+    MOVWF DEBOUNCE
+READ_KEYS_STABLE:
+    DECFSZ DEBOUNCE, F
+    RETURN
+
+    MOVF KEY_STATE, W
+    MOVWF KEY_STABLE
+    XORWF KEY_ACTIVE, W
+    BTFSC STATUS, Z
+    RETURN
+
+    MOVF KEY_STATE, W
+    MOVWF KEY_ACTIVE
+
+    MOVF KEY_STATE, W
+    ANDLW 0xFF
+    BTFSS STATUS, Z
+    CALL PROCESS_COUNT_KEYS
+
+    BTFSS PORTA, 0
+    GOTO RESET_PRESSED
+    BTFSS PORTA, 1
+    GOTO PERCENT_PRESSED
+    RETURN
+
+RESET_PRESSED:
+    CALL CLEAR_COUNTERS
+    CLRF DIGIT_0
+    CLRF DIGIT_1
+    CLRF DIGIT_2
+    CLRF DIGIT_3
+    RETURN
+
+PERCENT_PRESSED:
+    MOVLW MODE_PERCENT
+    MOVWF DISPLAY_MODE
+    INCF CHANNEL, F
+    MOVLW D'8'
+    SUBWF CHANNEL, W
+    BTFSS STATUS, C
+    RETURN
+    CLRF CHANNEL
+    MOVLW D'1'
+    MOVWF CHANNEL
+    RETURN
+
+PROCESS_COUNT_KEYS:
+    MOVF KEY_STATE, W
+    BTFSC KEY_STATE, 0
+    CALL INCREMENT_CHANNEL_0
+    BTFSC KEY_STATE, 1
+    CALL INCREMENT_CHANNEL_1
+    BTFSC KEY_STATE, 2
+    CALL INCREMENT_CHANNEL_2
+    BTFSC KEY_STATE, 3
+    CALL INCREMENT_CHANNEL_3
+    BTFSC KEY_STATE, 4
+    CALL INCREMENT_CHANNEL_4
+    BTFSC KEY_STATE, 5
+    CALL INCREMENT_CHANNEL_5
+    BTFSC KEY_STATE, 6
+    CALL INCREMENT_CHANNEL_6
+    BTFSC KEY_STATE, 7
+    CALL INCREMENT_CHANNEL_7
+    RETURN
+
+INCREMENT_CHANNEL_0:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER0
+    MOVLW D'1'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_1:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER1
+    MOVLW D'2'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_2:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER2
+    MOVLW D'3'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_3:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER3
+    MOVLW D'4'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_4:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER4
+    MOVLW D'5'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_5:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER5
+    MOVLW D'6'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_6:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER6
+    MOVLW D'7'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_CHANNEL_7:
+    MOVLW D'1'
+    CALL INCREMENT_COUNTER7
+    MOVLW D'8'
+    MOVWF DIGIT_0
+    RETURN
+
+INCREMENT_COUNTER0:
+    INCF COUNTER0 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER0, F
+    RETURN
+
+INCREMENT_COUNTER1:
+    INCF COUNTER1 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER1, F
+    RETURN
+
+INCREMENT_COUNTER2:
+    INCF COUNTER2 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER2, F
+    RETURN
+
+INCREMENT_COUNTER3:
+    INCF COUNTER3 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER3, F
+    RETURN
+
+INCREMENT_COUNTER4:
+    INCF COUNTER4 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER4, F
+    RETURN
+
+INCREMENT_COUNTER5:
+    INCF COUNTER5 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER5, F
+    RETURN
+
+INCREMENT_COUNTER6:
+    INCF COUNTER6 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER6, F
+    RETURN
+
+INCREMENT_COUNTER7:
+    INCF COUNTER7 + 1, F
+    BTFSC STATUS, Z
+    INCF COUNTER7, F
+    RETURN
+
+REFRESH_DISPLAY:
+    INCF MULTIPLEX, F
+    MOVLW D'4'
+    SUBWF MULTIPLEX, W
+    BTFSC STATUS, Z
+    CLRF MULTIPLEX
+
+    MOVF MULTIPLEX, W
+    CALL GET_DIGIT
+    MOVWF PORTD
+
+    CLRF PORTC
+    MOVF MULTIPLEX, W
+    MOVWF TEMP_LO
+    BSF PORTC, 0
+    BTFSS TEMP_LO, 0
+    BCF PORTC, 0
+    BTFSC TEMP_LO, 1
+    BSF PORTC, 1
+    RETURN
+
+GET_DIGIT:
+    ADDWF PCL, F
+    RETLW 0
+    RETLW 0
+    RETLW 0
+    RETLW 0
+
+    END
