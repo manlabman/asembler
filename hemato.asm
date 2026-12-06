@@ -1,3 +1,4 @@
+;cas me pide commitear,listo
 ; Firmware de referencia: PIC16F877A
 ; NOTA: punto de partida educativo. Requiere validación en prototipo y revisión IEC 62304.
 
